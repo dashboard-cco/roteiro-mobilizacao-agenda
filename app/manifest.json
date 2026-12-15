@@ -1,0 +1,17 @@
+{
+  "name": "Rotas dos Circuitos",
+  "short_name": "Rotas",
+  "description": "Rotas dos circuitos de coleta no mapa, com a sua posição pelo GPS.",
+  "lang": "pt-BR",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#1f5f99",
+  "theme_color": "#1f5f99",
+  "icons": [
+    {"src": "icone-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+    {"src": "icone-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+    {"src": "icone-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+  ]
+}
