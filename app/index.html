@@ -78,6 +78,11 @@ main{padding:6px 12px calc(20px + env(safe-area-inset-bottom));max-width:760px;m
 .pino{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:50%;color:#fff;flex:none;
   font:800 13px system-ui,sans-serif;border:2px solid #fff;box-shadow:0 1px 5px rgba(0,0,0,.45)}
 .eu{width:18px;height:18px;border-radius:50%;background:#2563eb;border:3px solid #fff;box-shadow:0 0 0 2px #2563eb55,0 1px 5px rgba(0,0,0,.4)}
+.bt-seguir{display:flex;align-items:center;gap:6px;background:var(--card);color:var(--pri);border:2px solid var(--pri);
+  border-radius:99px;padding:8px 14px;font:700 14px system-ui,sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.3);cursor:pointer}
+.legenda{display:flex;align-items:center;gap:6px 14px;flex-wrap:wrap;font-size:13px;color:var(--tx2)}
+.traco{display:inline-block;width:22px;height:6px;border-radius:3px;vertical-align:middle;margin-right:4px}
+.link{background:none;border:none;color:var(--pri);text-decoration:underline;padding:0;cursor:pointer;font-size:13px}
 .aviso{position:fixed;left:50%;bottom:calc(18px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--tx);color:var(--card);
   padding:9px 14px;border-radius:9px;font-size:14px;z-index:50;max-width:calc(100% - 32px);text-align:center}
 </style>
@@ -207,8 +212,12 @@ $('lista').addEventListener('click', e => {
 
 // ------------------------------------------------------------------ mapa
 let mapa = null, camada = null, vigia = null, marcaEu = null, primeiraPos = false, veioDaLista = false, rotaAtual = null;
+let corRota = '#1f5f99', posAtual = null, seguir = true, botaoSeguir = null, travaTela = null, avisoGps = 0;
 const pino = (txt, cor) => L.divIcon({className: '', iconSize: [26, 26], iconAnchor: [13, 13],
   html: `<div class="pino" style="background:${cor}">${txt}</div>`});
+const ICONE_SEGUIR = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="3.5" fill="currentColor"/>' +
+  '<circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/>' +
+  '<path d="M12 1v4M12 19v4M1 12h4M19 12h4" stroke="currentColor" stroke-width="2"/></svg>';
 
 function criarMapa() {
   mapa = L.map('mapa', {zoomSnap: .25, zoomDelta: .5});
@@ -218,7 +227,124 @@ function criarMapa() {
     {maxZoom: 19, crossOrigin: '', attribution: 'Imagem © Esri'});
   L.control.layers({'Mapa': ruas, 'Satélite': sat}, null, {position: 'topright'}).addTo(mapa);
   mapa.attributionControl.setPrefix('<a href="https://leafletjs.com" target="_blank" rel="noopener">Leaflet</a>');
+  // "Seguir": aparece quando a pessoa arrasta o mapa com o GPS ligado; volta a acompanhar o ponto azul
+  const Seguir = L.Control.extend({options: {position: 'bottomright'}, onAdd() {
+    const b = L.DomUtil.create('button', 'bt-seguir');
+    b.type = 'button'; b.id = 'btSeguir'; b.innerHTML = `${ICONE_SEGUIR} Seguir`; b.style.display = 'none';
+    L.DomEvent.disableClickPropagation(b);
+    L.DomEvent.on(b, 'click', () => { seguir = true; mostrarSeguir(); if (posAtual) mapa.panTo(posAtual); });
+    return b;
+  }});
+  botaoSeguir = new Seguir().addTo(mapa).getContainer();
+  mapa.on('dragstart', () => { if (vigia !== null && seguir) { seguir = false; mostrarSeguir(); } });
 }
+function mostrarSeguir() {
+  if (botaoSeguir) botaoSeguir.style.display = vigia !== null && !seguir ? '' : 'none';
+}
+
+// ------------------------------------------------------------------ rastro (caminho já feito)
+// Fica só neste celular (localStorage), um por circuito; não é enviado a lugar nenhum.
+const RASTRO_COR = '#f97316';
+const RASTRO_PREC_MAX = 35;          // m: posição com erro maior que isso não entra no rastro
+const RASTRO_PASSO_MIN = 8;          // m: andou menos que isso, não grava ponto novo (só renova a hora)
+const RASTRO_PAUSA_MAX = 180;        // s: mais que isso sem ponto novo começa outro trecho (sem reta ligando)
+const RASTRO_VEL_MAX = 33;           // m/s (~120 km/h): pulo mais rápido que isso é erro do GPS → outro trecho
+const RASTRO_VALIDADE = 3 * 24 * 3600;   // s: cada ponto fica 3 dias (pedido do usuário, 21/12); os mais velhos saem
+const RASTRO_MARGEM = 500;           // m: só grava perto do circuito (não risca o escritório nem a casa de ninguém)
+const RASTRO_SALVAR_MS = 5000;       // grava no celular no máximo a cada 5 s
+const estiloRastro = {color: RASTRO_COR, weight: 6, opacity: .9, interactive: false};
+
+let rastro = null, camadaRastro = null, linhaAtual = null, limiteRastro = null, salvarDepois = null, legendaFeita = '';
+const chaveRastro = cod => `rastro:${cod}`;
+const agoraS = () => Math.round(Date.now() / 1000);
+
+function lerRastro(cod) {
+  try {
+    const r = JSON.parse(localStorage.getItem(chaveRastro(cod)) || 'null');
+    if (r && Array.isArray(r.s)) {
+      // conta ponto a ponto: um circuito feito todo dia mostra só os últimos 3 dias (não cresce sem fim)
+      const limite = agoraS() - RASTRO_VALIDADE;
+      r.s = r.s.map(tr => tr.filter(p => p[2] >= limite)).filter(tr => tr.length);
+      if (r.s.length) return Object.assign(r, {c: cod});
+    }
+    localStorage.removeItem(chaveRastro(cod));
+  } catch (e) { /* sem localStorage ou rastro estragado: começa vazio */ }
+  return {c: cod, t: 0, s: []};
+}
+function salvarRastro() {
+  clearTimeout(salvarDepois); salvarDepois = null;
+  if (!rastro) return;
+  try {
+    if (rastro.s.length) localStorage.setItem(chaveRastro(rastro.c), JSON.stringify({t: rastro.t, s: rastro.s}));
+    else localStorage.removeItem(chaveRastro(rastro.c));
+  } catch (e) { /* celular sem espaço: o rastro continua na tela */ }
+}
+function agendarSalvar() { if (!salvarDepois) salvarDepois = setTimeout(salvarRastro, RASTRO_SALVAR_MS); }
+function limparRastrosVelhos() {
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (!k || !k.startsWith('rastro:')) continue;
+      let t = 0;
+      try { t = JSON.parse(localStorage.getItem(k)).t || 0; } catch (e) { /* estragado: apaga */ }
+      if (agoraS() - t > RASTRO_VALIDADE) localStorage.removeItem(k);
+    }
+  } catch (e) { /* sem localStorage */ }
+}
+function limiteDoCircuito(b) {
+  const dLa = RASTRO_MARGEM / 111320, dLo = RASTRO_MARGEM / (111320 * Math.cos(b.getCenter().lat * Math.PI / 180));
+  return L.latLngBounds([b.getSouth() - dLa, b.getWest() - dLo], [b.getNorth() + dLa, b.getEast() + dLo]);
+}
+function desenharRastro() {
+  if (camadaRastro) camadaRastro.remove();
+  camadaRastro = L.featureGroup().addTo(mapa);
+  linhaAtual = null;
+  rastro.s.forEach(tr => { linhaAtual = L.polyline(tr.map(p => [p[0], p[1]]), estiloRastro).addTo(camadaRastro); });
+  mostrarLegenda();
+}
+function gravarPonto(pos) {
+  if (!rastro || !camadaRastro || pos.coords.accuracy > RASTRO_PREC_MAX) return;
+  const ponto = [+pos.coords.latitude.toFixed(6), +pos.coords.longitude.toFixed(6),
+                 Math.round((pos.timestamp || Date.now()) / 1000)];
+  if (!limiteRastro || !limiteRastro.contains([ponto[0], ponto[1]])) return;
+  const ult = rastro.s[rastro.s.length - 1], p = ult && ult[ult.length - 1];
+  if (p) {
+    const d = distKm(p, ponto) * 1000, dt = ponto[2] - p[2];
+    if (d < RASTRO_PASSO_MIN) { p[2] = ponto[2]; rastro.t = ponto[2]; agendarSalvar(); return; }
+    if (dt <= RASTRO_PAUSA_MAX && d / Math.max(dt, 1) <= RASTRO_VEL_MAX && linhaAtual) {
+      ult.push(ponto); linhaAtual.addLatLng([ponto[0], ponto[1]]);
+      rastro.t = ponto[2]; agendarSalvar(); mostrarLegenda(); return;
+    }
+  }
+  rastro.s.push([ponto]);                                   // começa outro trecho
+  linhaAtual = L.polyline([[ponto[0], ponto[1]]], estiloRastro).addTo(camadaRastro);
+  rastro.t = ponto[2]; agendarSalvar(); mostrarLegenda();
+}
+function mostrarLegenda() {
+  const el = $('mLeg'); if (!el) return;
+  const tem = !!rastro && rastro.s.some(tr => tr.length > 1), chave = `${tem}|${vigia !== null}|${corRota}`;
+  if (chave === legendaFeita) return;
+  legendaFeita = chave;
+  el.hidden = !tem && vigia === null;
+  el.innerHTML = `<span><span class="traco" style="background:${corRota}"></span>rota</span>
+    <span><span class="traco" style="background:${RASTRO_COR}"></span>já feito (só neste celular)</span>
+    ${tem ? '<button type="button" class="link" id="btApagar">Apagar rastro</button>' : ''}`;
+  if (tem) $('btApagar').onclick = apagarRastro;
+}
+function apagarRastro() {
+  if (!rastro || !confirm('Apagar o caminho já feito deste circuito?')) return;
+  rastro.s = []; rastro.t = 0; salvarRastro(); desenharRastro();
+}
+
+// tela acesa enquanto o GPS estiver ligado (no app do navegador o GPS para quando a tela apaga)
+async function manterTelaAcesa() {
+  try { if ('wakeLock' in navigator && vigia !== null && !document.hidden && !travaTela)
+    { travaTela = await navigator.wakeLock.request('screen'); travaTela.addEventListener('release', () => { travaTela = null; }); } }
+  catch (e) { /* aparelho não deixa: segue sem */ }
+}
+function soltarTela() { if (travaTela) { travaTela.release().catch(() => {}); travaTela = null; } }
+document.addEventListener('visibilitychange', () => { document.hidden ? salvarRastro() : manterTelaAcesa(); });
+window.addEventListener('pagehide', salvarRastro);
 
 async function abrirRota(cod) {
   rolagem = window.scrollY;
@@ -231,11 +357,15 @@ async function abrirRota(cod) {
   if (!mapa) criarMapa();
   mapa.invalidateSize();
   if (camada) { camada.remove(); camada = null; }
+  salvarRastro();
+  if (camadaRastro) { camadaRastro.remove(); camadaRastro = null; }
+  rastro = null; linhaAtual = null; limiteRastro = null; legendaFeita = '';
   rotaAtual = cod;
   try {
     const r = await ler(`../rotas/${cod}.json?v=${encodeURIComponent(versao)}`);
     if (rotaAtual !== cod) return;                       // trocou de rota enquanto carregava
     const cor = r.tipo === 'Seletiva' ? '#0f7b6c' : '#1f5f99';
+    corRota = cor;
     camada = L.featureGroup().addTo(mapa);
     r.area.forEach(a => L.polygon(a, {color: cor, weight: 1.5, dashArray: '4 5', fillOpacity: .06, interactive: false}).addTo(camada));
     r.linhas.forEach(l => L.polyline(l, {color: cor, weight: 5, opacity: .9}).addTo(camada));
@@ -254,17 +384,23 @@ async function abrirRota(cod) {
         <span class="pino" style="background:${p.t === 'INÍCIO' ? '#16a34a' : '#dc2626'}">${p.t === 'INÍCIO' ? 'I' : 'F'}</span>
         <span>${p.h ? `<b>${esc(p.h)}</b> · ` : ''}${esc(p.end)}</span></button>`).join('')}
       ${r.desl.length ? '<div class="det">Tracejado cinza: trecho só de passagem.</div>' : ''}
+      <div class="legenda" id="mLeg" hidden></div>
       <div class="acoes"><button type="button" class="btn" id="btLocal">📍 Onde estou</button>
         ${ini ? `<a class="btn pri" target="_blank" rel="noopener"
           href="https://www.google.com/maps/dir/?api=1&destination=${ini.p[0]},${ini.p[1]}">Ir ao início ↗</a>` : ''}</div>`;
     $('mInfo').querySelectorAll('.ponto').forEach(b => b.onclick = () => {
+      if (vigia !== null) { seguir = false; mostrarSeguir(); }       // olhar o I/F não pode ser desfeito pelo GPS
       const m = marcas[+b.dataset.i]; mapa.setView(m.getLatLng(), Math.max(mapa.getZoom(), 17)); m.openPopup();
     });
     $('btLocal').onclick = alternarLocal;
+    if (vigia !== null) $('btLocal').classList.add('ligado');
+    rastro = lerRastro(cod);
+    limiteRastro = limiteDoCircuito(camada.getBounds());
+    desenharRastro();
     await new Promise(ok => requestAnimationFrame(() => requestAnimationFrame(ok)));
     mapa.invalidateSize();
     const b = camada.getBounds();
-    if (b.isValid()) mapa.fitBounds(b, {padding: [16, 16]});
+    if (b.isValid() && !posAtual) mapa.fitBounds(b, {padding: [16, 16]});   // GPS já respondeu: fica na pessoa
   } catch (e) {
     if (rotaAtual === cod) $('mInfo').innerHTML = '<span class="det">Não consegui carregar esta rota. Verifique a internet e tente de novo.</span>';
   }
@@ -272,28 +408,40 @@ async function abrirRota(cod) {
 
 function pararLocal() {
   if (vigia !== null) navigator.geolocation.clearWatch(vigia);
-  vigia = null;
+  vigia = null; posAtual = null;
   if ($('btLocal')) $('btLocal').classList.remove('ligado');
   if (marcaEu) { marcaEu.remove(); marcaEu = null; }
+  salvarRastro(); soltarTela(); mostrarSeguir(); mostrarLegenda();
 }
 function alternarLocal() {
   if (vigia !== null) return pararLocal();
   if (!navigator.geolocation) return avisar('Este aparelho não informa a localização.');
-  $('btLocal').classList.add('ligado'); primeiraPos = true;
+  $('btLocal').classList.add('ligado'); primeiraPos = true; seguir = true;
   vigia = navigator.geolocation.watchPosition(pos => {
     const ll = [pos.coords.latitude, pos.coords.longitude];
+    posAtual = ll;
     if (!marcaEu) {
       marcaEu = L.layerGroup([
         L.circle(ll, {radius: pos.coords.accuracy, color: '#2563eb', weight: 1, fillOpacity: .1, interactive: false}),
         L.marker(ll, {icon: L.divIcon({className: '', html: '<div class="eu"></div>', iconSize: [18, 18], iconAnchor: [9, 9]}),
           zIndexOffset: 2000}).bindPopup('Você está aqui')]).addTo(mapa);
     } else marcaEu.eachLayer(l => { l.setLatLng(ll); if (l.setRadius) l.setRadius(pos.coords.accuracy); });
-    if (primeiraPos) { primeiraPos = false; mapa.setView(ll, Math.max(mapa.getZoom(), 16)); }
+    gravarPonto(pos);
+    // o mapa pode ainda não ter zoom (GPS respondeu antes de a rota se ajustar na tela)
+    const z = mapa.getZoom();
+    // 1º salto sem animação: a animação de zoom brigava com as posições seguintes e o mapa ficava para trás
+    if (primeiraPos || !Number.isFinite(z)) {
+      primeiraPos = false; mapa.setView(ll, Number.isFinite(z) ? Math.max(z, 16) : 16, {animate: false});
+    } else if (seguir) mapa.panTo(ll);
   }, err => {
-    pararLocal();
-    avisar(err.code === 1 ? 'Permita o acesso à localização no navegador para ver onde você está.'
-                          : 'Não consegui pegar a localização agora. Tente de novo.');
+    if (err.code === 1) {
+      pararLocal();
+      return avisar('Permita o acesso à localização no navegador para ver onde você está.');
+    }
+    // sem sinal por um tempo (túnel, prédio): continua tentando, sem desligar o rastro
+    if (Date.now() - avisoGps > 60000) { avisoGps = Date.now(); avisar('Sinal do GPS fraco. Continuo tentando...'); }
   }, {enableHighAccuracy: true, maximumAge: 5000, timeout: 20000});
+  manterTelaAcesa(); mostrarSeguir(); mostrarLegenda();
 }
 
 function mostrarLista() {
@@ -327,6 +475,7 @@ $('btInstalar').onclick = async () => {
   pedidoInstalar.prompt(); await pedidoInstalar.userChoice; pedidoInstalar = null; $('btInstalar').hidden = true;
 };
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+limparRastrosVelhos();
 
 (async () => {
   try {
