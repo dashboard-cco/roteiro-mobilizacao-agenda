@@ -1,6 +1,6 @@
 // App Rotas: guarda o app, as rotas abertas e o mapa já visto para funcionar sem internet.
-// 20261221121053 é trocado a cada publicação (visualizacao.py), e o celular pega a versão nova.
-const VERSAO = '20261221121053';
+// 20261221121355 é trocado a cada publicação (visualizacao.py), e o celular pega a versão nova.
+const VERSAO = '20261221121355';
 const CASCA = 'rotas-casca-' + VERSAO, DADOS = 'rotas-dados', MAPA = 'rotas-mapa', LIB = 'rotas-lib';
 const LOCAIS = ['./', 'index.html', 'manifest.json', 'icone-192.png', 'icone-512.png', 'icone-180.png'];
 const MAX_MAPA = 1500;          // pedaços de mapa guardados (~20 MB); os mais antigos saem
